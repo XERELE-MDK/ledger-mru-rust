@@ -24,7 +24,20 @@ export struct EntryRow {
 }
 export struct DayGroup { label: string, items: [EntryRow] }
 export struct LedgerRow { memo: string, date: string, dr: string, cr: string, bal: string }
-export struct TbRow { name: string, kind: string, dr: string, cr: string }
+/// A line of a report table: an account (style 0), a group title (1) or a
+/// subtotal (2). tone: 0 neutral · 1 "have" side (sage) · 2 "owe" side (accent).
+export struct StRow {
+    label: string,
+    code: string,
+    dr: string,
+    cr: string,
+    amount: string,
+    style: int,
+    tone: int,
+    shade: bool,
+    frac: float,
+    negative: bool,
+}
 export struct MonthRow {
     label: string,
     long: string,
@@ -45,7 +58,7 @@ export struct BudgetRow {
     status: string,
     level: int, // 0 fine · 1 close to limit · 2 over
 }
-export struct AcctRow { id: string, name: string, meta: string, bal: string }
+export struct AcctRow { id: string, name: string, code: string, tone: int, meta: string, bal: string }
 export struct AcctGroup { label: string, hint: string, items: [AcctRow] }
 
 export struct OpenRow { name: string, debt: bool, amount: string }
@@ -53,7 +66,7 @@ export struct OpenRow { name: string, debt: bool, amount: string }
 export global Store {
     // navigation & settings
     in-out property <int> tab; // 0 home · 1 journal · 2 ledger · 3 reports · 4 accounts
-    in-out property <int> report; // 0 trial balance · 1 monthly · 2 budgets
+    in-out property <int> report; // 0 trial balance · 1 monthly · 2 budgets · 3 income statement · 4 balance sheet
     in property <string> month-label;
     in property <string> month-long;
     in property <bool> pro;
@@ -91,11 +104,28 @@ export global Store {
     in property <string> l-tot-cr;
 
     // reports
-    in property <[TbRow]> tb-rows;
+    in property <[StRow]> tb-rows;
     in property <string> tb-dr;
     in property <string> tb-cr;
     in property <bool> tb-balanced;
     in property <string> tb-asat;
+    // income statement
+    in-out property <bool> is-year;
+    in property <string> is-period;
+    in property <[StRow]> is-income;
+    in property <[StRow]> is-expense;
+    in property <string> is-tot-inc;
+    in property <string> is-tot-exp;
+    in property <string> is-result;
+    in property <bool> is-profit;
+    in property <bool> is-empty;
+    callback set-is-year(bool);
+    // balance sheet
+    in property <[StRow]> bs-assets;
+    in property <[StRow]> bs-passif;
+    in property <string> bs-tot-a;
+    in property <string> bs-tot-p;
+    in property <bool> bs-balanced;
     in property <[MonthRow]> mom-rows;
     in property <string> mom-summary;
     in property <[BudgetRow]> bud-rows;
@@ -143,6 +173,9 @@ export global Store {
     in-out property <string> af-name;
     in-out property <int> af-type;
     in-out property <string> af-budget;
+    in-out property <string> af-code;
+    in property <string> af-code-hint;
+    callback af-type-changed();
     in property <string> af-error;
 
     // stays until dismissed (e.g. the ledger file could not be read)
@@ -184,6 +217,11 @@ export global Store {
     callback edit-opening(int, string);
     callback save-opening();
     callback export-json();
+    callback export-csv();
+    in property <int> unnumbered;
+    callback number-accounts();
+    in property <string> app-version;
+    in property <string> about-made-by;
     callback import-json(bool); // true = merge, false = replace
 
     // folder sync (Syncthing)
@@ -302,6 +340,123 @@ component TRow inherits Rectangle {
         background: root.strong ? P.text : P.divider;
     }
     @children
+}
+
+/// One line of a report table (see StRow).
+component StLine inherits Rectangle {
+    in property <StRow> line;
+    in property <bool> two-columns; // debit and credit, else one amount
+    property <color> tint: root.line.tone == 1 ? P.g700 : root.line.tone == 2 ? P.a700 : P.n800;
+    background: root.line.shade ? P.n100.with-alpha(0.55) : transparent;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.line.style == 1 ? 0px : 1px;
+        background: P.divider;
+    }
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: root.line.style == 1 ? 14px : 7px;
+        padding-bottom: root.line.style == 1 ? 4px : 7px;
+        spacing: 4px;
+        if root.line.style == 1: Caps {
+            text: root.line.label;
+            color: root.tint;
+            font-weight: 700;
+        }
+        if root.line.style != 1: HorizontalLayout {
+            spacing: 8px;
+            if root.line.code != "": T {
+                text: root.line.code;
+                font-size: 13px;
+                font-weight: 600;
+                color: root.tint;
+            }
+            T {
+                text: root.line.label;
+                font-size: root.line.style == 2 ? 12px : 13px;
+                font-weight: root.line.style == 2 ? 700 : 500;
+                color: root.line.style == 2 ? P.n800 : P.text;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if root.two-columns: Num {
+                text: root.line.dr;
+                width: 130px;
+                font-weight: root.line.style == 2 ? 700 : 400;
+            }
+            if root.two-columns: Num {
+                text: root.line.cr;
+                width: 130px;
+                font-weight: root.line.style == 2 ? 700 : 400;
+            }
+            if !root.two-columns: Num {
+                text: root.line.amount;
+                font-weight: root.line.style == 2 ? 700 : 600;
+                color: root.line.negative ? P.a700 : P.text;
+            }
+        }
+        if root.line.frac > 0: Bar {
+            frac: root.line.frac;
+            fill: root.tint;
+            height: 4px;
+        }
+    }
+}
+
+/// A titled card of statement lines with a total (income statement, balance sheet).
+component StCard inherits Card {
+    in property <string> title;
+    in property <string> hint;
+    in property <int> tone;
+    in property <[StRow]> rows;
+    in property <string> total-label;
+    in property <string> total;
+    property <color> tint: root.tone == 1 ? P.g700 : P.a700;
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        alignment: start;
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: root.tint;
+        }
+        HorizontalLayout {
+            padding-top: 10px;
+            padding-bottom: 4px;
+            spacing: 10px;
+            Heading {
+                text: root.title;
+                font-size: 20px;
+                color: root.tint;
+            }
+            Muted {
+                text: root.hint;
+                horizontal-stretch: 1;
+            }
+        }
+        for r in root.rows: StLine { line: r; }
+        TRow {
+            strong: true;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                T {
+                    text: root.total-label;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                }
+                Num {
+                    text: root.total;
+                    font-weight: 800;
+                }
+            }
+        }
+    }
 }
 
 component EntryItem inherits Rectangle {
@@ -880,31 +1035,9 @@ component TrialBalance inherits VerticalLayout {
                     horizontal-alignment: right;
                 }
             }
-            for r in Store.tb-rows: TRow {
-                HorizontalLayout {
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        T {
-                            text: r.name;
-                            font-size: 13px;
-                            font-weight: 600;
-                        }
-                        Muted {
-                            text: r.kind;
-                            font-size: 11px;
-                        }
-                    }
-                    Num {
-                        text: r.dr;
-                        width: 130px;
-                    }
-                    Num {
-                        text: r.cr;
-                        width: 130px;
-                    }
-                }
+            for r in Store.tb-rows: StLine {
+                line: r;
+                two-columns: true;
             }
             TRow {
                 strong: true;
@@ -930,6 +1063,104 @@ component TrialBalance inherits VerticalLayout {
     }
     if Store.hints: Muted {
         text: "Every entry has equal debits and credits, so these two columns must match. If they don't, an entry was recorded wrong.";
+        wrap: word-wrap;
+    }
+}
+
+component IncomeStatement inherits VerticalLayout {
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 14px;
+        Segmented {
+            width: 260px;
+            options: ["Month", "Year to date"];
+            index: Store.is-year ? 1 : 0;
+            select(i) => { Store.set-is-year(i == 1); }
+        }
+        Muted {
+            text: Store.is-period;
+            horizontal-stretch: 1;
+        }
+    }
+    if Store.is-empty: Muted { text: "No income or expense in this period."; }
+    if !Store.is-empty: HorizontalLayout {
+        spacing: 12px;
+        alignment: stretch;
+        StCard {
+            title: "Income";
+            tone: 1;
+            rows: Store.is-income;
+            total-label: "Total income";
+            total: Store.is-tot-inc;
+        }
+        StCard {
+            title: "Expenses";
+            tone: 2;
+            rows: Store.is-expense;
+            total-label: "Total expenses";
+            total: Store.is-tot-exp;
+        }
+    }
+    if !Store.is-empty: Rectangle {
+        background: Store.is-profit ? P.g200 : P.a100;
+        border-radius: 20px;
+        HorizontalLayout {
+            padding: 16px;
+            padding-left: 20px;
+            padding-right: 20px;
+            T {
+                text: Store.is-profit ? "Result: surplus" : "Result: deficit";
+                font-weight: 700;
+                color: Store.is-profit ? P.g900 : P.a900;
+                horizontal-stretch: 1;
+            }
+            Heading {
+                text: Store.is-result;
+                font-size: 22px;
+                color: Store.is-profit ? P.g900 : P.a900;
+            }
+        }
+    }
+    if Store.hints: Muted {
+        text: "Income minus expenses over the period. A surplus adds to what you own; a deficit eats into it.";
+        wrap: word-wrap;
+    }
+}
+
+component BalanceSheet inherits VerticalLayout {
+    spacing: 10px;
+    HorizontalLayout {
+        padding-left: 4px;
+        Muted {
+            text: "Balances as at " + Store.tb-asat;
+            horizontal-stretch: 1;
+        }
+        Tag {
+            text: Store.bs-balanced ? "Balanced" : "Out of balance";
+            tone: Store.bs-balanced ? 2 : 1;
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        StCard {
+            title: "Assets";
+            hint: "What I have";
+            tone: 1;
+            rows: Store.bs-assets;
+            total-label: "Total assets";
+            total: Store.bs-tot-a;
+        }
+        StCard {
+            title: "Equity and liabilities";
+            hint: "Where it comes from";
+            tone: 2;
+            rows: Store.bs-passif;
+            total-label: "Total equity and liabilities";
+            total: Store.bs-tot-p;
+        }
+    }
+    if Store.hints: Muted {
+        text: "What you have (assets) always equals where it comes from: your own money (equity, including the result to date) plus what you owe (debts).";
         wrap: word-wrap;
     }
 }
@@ -1145,14 +1376,17 @@ component ReportsView inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         alignment: start;
+        // Shown in this order; Store.report keeps its older numbers (0, 1, 2).
         Segmented {
-            width: 460px;
-            options: ["Trial balance", "Monthly", "Budgets"];
-            index: Store.report;
-            select(i) => { Store.report = i; }
+            width: 640px;
+            options: ["Trial balance", "Income statement", "Balance sheet", "Monthly", "Budgets"];
+            index: Store.report == 3 ? 1 : Store.report == 4 ? 2 : Store.report == 1 ? 3 : Store.report == 2 ? 4 : 0;
+            select(i) => { Store.report = i == 1 ? 3 : i == 2 ? 4 : i == 3 ? 1 : i == 4 ? 2 : 0; }
         }
     }
     if Store.report == 0: TrialBalance { }
+    if Store.report == 3: IncomeStatement { }
+    if Store.report == 4: BalanceSheet { }
     if Store.report == 1: Monthly { }
     if Store.report == 2: Budgets { }
 }
@@ -1306,6 +1540,19 @@ component AccountsView inherits HorizontalLayout {
                         text: "Replace";
                         font-size: 14px;
                         clicked => { Store.import-json(false); }
+                    }
+                }
+                FieldLabel { text: "Spreadsheet"; }
+                Muted {
+                    text: "The journal as CSV, one row per line of an entry, next to the file above (same name, .csv). Opens in LibreOffice, Excel or Google Sheets.";
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    PillButton {
+                        text: "Export CSV";
+                        font-size: 14px;
+                        clicked => { Store.export-csv(); }
                     }
                 }
                 if Store.demo-count > 0 && !Store.confirm-empty: LinkButton {
@@ -1469,6 +1716,29 @@ component AccountsView inherits HorizontalLayout {
                 }
             }
         }
+        Card {
+            VerticalLayout {
+                padding: 22px;
+                spacing: 6px;
+                Heading {
+                    text: "About";
+                    font-size: 19px;
+                }
+                T {
+                    text: "Ledger MRU " + Store.app-version;
+                    font-weight: 600;
+                }
+                if Store.about-made-by != "": Muted { text: "Made by " + Store.about-made-by; }
+                Muted {
+                    text: "Licence GNU GPL-3.0 · source: github.com/XERELE-MDK/ledger-mru-rust";
+                    wrap: word-wrap;
+                }
+                Muted {
+                    text: "Interface made with Slint. Fonts: SIL Open Font License 1.1.";
+                    wrap: word-wrap;
+                }
+            }
+        }
     }
     VerticalLayout {
         horizontal-stretch: 3;
@@ -1507,9 +1777,18 @@ component AccountsView inherits HorizontalLayout {
                             padding-right: 16px;
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                T {
-                                    text: a.name;
-                                    font-weight: 600;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if a.code != "": T {
+                                        text: a.code;
+                                        font-weight: 700;
+                                        color: a.tone == 1 ? P.g700 : a.tone == 2 ? P.a700 : P.n800;
+                                    }
+                                    T {
+                                        text: a.name;
+                                        font-weight: 600;
+                                    }
                                 }
                                 Muted {
                                     text: a.meta;
@@ -1525,6 +1804,10 @@ component AccountsView inherits HorizontalLayout {
                     }
                 }
             }
+        }
+        if Store.pro && Store.unnumbered > 0: PillButton {
+            text: "Number the " + Store.unnumbered + " account(s) without a number";
+            clicked => { Store.number-accounts(); }
         }
         PillButton {
             text: "+ New account";
@@ -1846,6 +2129,18 @@ component AccountForm inherits VerticalLayout {
     ComboBox {
         model: ["Asset — what I have", "Liability — what I owe", "Equity", "Income", "Expense"];
         current-index <=> Store.af-type;
+        selected => { Store.af-type-changed(); }
+    }
+    FieldLabel { text: "Account number (optional)"; }
+    LineEdit {
+        text <=> Store.af-code;
+        placeholder-text: Store.af-code-hint;
+        input-type: number;
+        accepted => { Store.save-account(); }
+    }
+    Muted {
+        text: "e.g. " + Store.af-code-hint + ". The first digit is the class: 1 capital · 2 fixed assets · 4 third parties · 5 cash and bank · 6 expenses · 7 income.";
+        wrap: word-wrap;
     }
     if Store.af-type == 4: VerticalLayout {
         spacing: 5px;

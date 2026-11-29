@@ -46,6 +46,7 @@ Pick the [Flutter version](https://github.com/XERELE-MDK/ledger-mru-flutter) if 
 | Themes | Organic light / dark (follows the system) | 6 themes, each with its own fonts |
 | Home screens | 1 | 4 |
 | Sync, import / export, opening balances, budgets | ✅ | ✅ |
+| Income statement, balance sheet, account numbers, CSV export | ✅ | ✅ |
 
 ## Two-minute tour
 
@@ -62,7 +63,7 @@ Pick the [Flutter version](https://github.com/XERELE-MDK/ledger-mru-flutter) if 
 |---|---|
 | 🧮 [Accounting core](docs/accounting-core/FUNCTIONALITY.md) | Double entry, the five account types, amount parsing |
 | ✍️ [Adding an entry](docs/entry/FUNCTIONALITY.md) | Simple or Accountant mode, with a preview and Undo |
-| 🖥️ [Screens](docs/screens/FUNCTIONALITY.md) | Home, Journal, Ledger, Reports (trial balance, 6 months, budgets) |
+| 🖥️ [Screens](docs/screens/FUNCTIONALITY.md) | Home, Journal, Ledger, Reports (trial balance, income statement, balance sheet, 6 months, budgets) |
 | 🗂️ [Accounts and budgets](docs/accounts-and-budgets/FUNCTIONALITY.md) | Create, edit, delete; monthly budget |
 | 🏁 [Opening balances](docs/opening-balances/FUNCTIONALITY.md) | Your starting point as one balanced entry |
 | 🧪 [Empty book and demo](docs/empty-book-and-demo/FUNCTIONALITY.md) | Try it, then start clean |

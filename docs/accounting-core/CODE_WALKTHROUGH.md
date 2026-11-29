@@ -8,6 +8,7 @@
 |---|---|
 | `src/lib.rs` | `Book`, queries, mutations, merge |
 | `src/format.rs` | dates, amounts, `parse_amount` |
+| `src/chart.rs` | account numbers and classes, income statement, balance sheet, CSV |
 | `src/folder.rs` | shared folder |
 
 - `AccountType` is an `enum`: an unknown type cannot be represented, so `serde` rejects the file.

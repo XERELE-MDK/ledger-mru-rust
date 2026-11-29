@@ -4,6 +4,7 @@
 //! (`ledger_mru`, key `ledger-mru-v1`) so a file exported from one can be
 //! imported by the other.
 
+pub mod chart;
 pub mod folder;
 pub mod format;
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use chart::*;
 pub use format::*;
 
 // ───────────────────────── Model ─────────────────────────
@@ -73,6 +75,10 @@ pub struct Account {
     /// Last edit, in ms since the epoch (0 = never edited / demo). Newest wins on merge.
     #[serde(default, rename = "updatedAt", skip_serializing_if = "is_zero_i64")]
     pub updated_at: i64,
+    /// Number in the chart of accounts ("512", "6061"…), "" = none. Its
+    /// first digit is the class (see `chart.rs`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
 }
 
 fn is_zero_i64(v: &i64) -> bool {
@@ -275,24 +281,32 @@ impl Book {
     /// Three months of a realistic household, ending at `today` ("YYYY-MM-DD").
     pub fn seed(today: &str) -> Book {
         use AccountType::*;
-        let acc = |id: &str, name: &str, kind, budget| Account { id: id.into(), name: name.into(), kind, budget, updated_at: 0 };
+        let acc = |id: &str, name: &str, kind, code: &str, budget| Account {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            budget,
+            updated_at: 0,
+            code: code.into(),
+        };
+        // Same numbers as the Android demo (seedData in model.dart).
         let accounts = vec![
-            acc("cash", "Cash", Asset, 0.0),
-            acc("bank", "Bank account", Asset, 0.0),
-            acc("wallet", "Mobile wallet", Asset, 0.0),
-            acc("savings", "Savings", Asset, 0.0),
-            acc("loan", "Money I owe", Liability, 0.0),
-            acc("opening", "Opening balance", Equity, 0.0),
-            acc("salary", "Salary", Income, 0.0),
-            acc("side", "Side work", Income, 0.0),
-            acc("rent", "Rent", Expense, 8000.0),
-            acc("food", "Groceries", Expense, 5000.0),
-            acc("transport", "Transport", Expense, 1500.0),
-            acc("utilities", "Water & electricity", Expense, 1200.0),
-            acc("phone", "Phone & internet", Expense, 600.0),
-            acc("eating", "Eating out", Expense, 1500.0),
-            acc("family", "Family support", Expense, 3000.0),
-            acc("health", "Health", Expense, 800.0),
+            acc("cash", "Cash", Asset, "531", 0.0),
+            acc("bank", "Bank account", Asset, "512", 0.0),
+            acc("wallet", "Mobile wallet", Asset, "517", 0.0),
+            acc("savings", "Savings", Asset, "5128", 0.0),
+            acc("loan", "Money I owe", Liability, "164", 0.0),
+            acc("opening", "Opening balance", Equity, "101", 0.0),
+            acc("salary", "Salary", Income, "701", 0.0),
+            acc("side", "Side work", Income, "706", 0.0),
+            acc("rent", "Rent", Expense, "613", 8000.0),
+            acc("food", "Groceries", Expense, "601", 5000.0),
+            acc("transport", "Transport", Expense, "624", 1500.0),
+            acc("utilities", "Water & electricity", Expense, "606", 1200.0),
+            acc("phone", "Phone & internet", Expense, "626", 600.0),
+            acc("eating", "Eating out", Expense, "625", 1500.0),
+            acc("family", "Family support", Expense, "658", 3000.0),
+            acc("health", "Health", Expense, "616", 800.0),
         ];
         let ym0 = &today[..7];
         let day_today: u32 = today[8..10].parse().unwrap_or(28);
@@ -371,10 +385,11 @@ impl Book {
         f2(n, self.khoums)
     }
 
-    /// Accounts ordered asset → liability → equity → income → expense (stable).
+    /// Accounts ordered asset → liability → equity → income → expense, then
+    /// by number (numbered ones first), then as created.
     pub fn sorted_accounts(&self) -> Vec<&Account> {
         let mut v: Vec<&Account> = self.accounts.iter().collect();
-        v.sort_by_key(|a| a.kind.rank()); // stable
+        v.sort_by(|a, b| a.kind.rank().cmp(&b.kind.rank()).then_with(|| by_code(a, b))); // stable
         v
     }
 
@@ -661,14 +676,20 @@ impl Book {
         if let Some(a) = self.accounts.iter().find(|a| a.id == "opening" && equity(a)).or_else(|| self.accounts.iter().find(equity)) {
             return a.id.clone();
         }
-        self.save_account(None, "Opening balance", AccountType::Equity, "").expect("the name is not empty")
+        self.save_account(None, "Opening balance", AccountType::Equity, "", "").expect("the name is not empty")
     }
 
-    /// Creates (id = None) or updates an account.
-    pub fn save_account(&mut self, id: Option<&str>, name: &str, kind: AccountType, budget: &str) -> Result<String, String> {
+    /// Creates (id = None) or updates an account. `code` is its number in
+    /// the chart of accounts, "" for none.
+    pub fn save_account(&mut self, id: Option<&str>, name: &str, kind: AccountType, budget: &str, code: &str) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Give the account a name.".into());
+        }
+        let code = code.trim();
+        let others: Vec<&str> = self.accounts.iter().filter(|a| Some(a.id.as_str()) != id && !a.code.is_empty()).map(|a| a.code.as_str()).collect();
+        if let Some(e) = code_problem(code, kind, &others) {
+            return Err(e);
         }
         let budget = if kind == AccountType::Expense { parse_amount(budget).max(0.0) } else { 0.0 };
         match id.and_then(|id| self.accounts.iter_mut().find(|a| a.id == id)) {
@@ -676,6 +697,7 @@ impl Book {
                 a.name = name.into();
                 a.kind = kind;
                 a.budget = budget;
+                a.code = code.into();
                 a.updated_at = now_ms();
                 Ok(a.id.clone())
             }
@@ -696,7 +718,7 @@ impl Book {
                     k += 1;
                 }
                 self.deleted_accounts.retain(|t| t.id != new_id);
-                self.accounts.push(Account { id: new_id.clone(), name: name.into(), kind, budget, updated_at: now_ms() });
+                self.accounts.push(Account { id: new_id.clone(), name: name.into(), kind, budget, updated_at: now_ms(), code: code.into() });
                 Ok(new_id)
             }
         }
@@ -783,17 +805,23 @@ impl Book {
         // accounts: newest version of each id
         let mut accounts: Vec<Account> = self.accounts.clone();
         for a in &other.accounts {
+            let mut a = a.clone();
+            // Versions before 1.3 know nothing of account numbers: their
+            // edits never take one away.
+            if let Some(x) = accounts.iter().find(|x| x.id == a.id).filter(|_| a.code.is_empty()) {
+                a.code = x.code.clone();
+            }
             match accounts.iter_mut().find(|x| x.id == a.id) {
                 Some(x) if a.updated_at > x.updated_at => {
                     // Only a visible change counts (not a bare timestamp bump).
-                    if (&x.name, x.kind, x.budget) != (&a.name, a.kind, a.budget) {
+                    if (&x.name, x.kind, x.budget, &x.code) != (&a.name, a.kind, a.budget, &a.code) {
                         r.accounts_updated += 1;
                     }
                     *x = a.clone();
                 }
                 Some(x) => {
                     // 0 = never edited: the name is just a translation.
-                    if a.updated_at == x.updated_at && a.updated_at != 0 && *x != *a {
+                    if a.updated_at == x.updated_at && a.updated_at != 0 && *x != a {
                         r.conflicts += 1;
                     }
                 }
@@ -1051,7 +1079,7 @@ mod tests {
             assert_eq!((&m.accounts, &m.entries), (&a.accounts, &a.entries));
         }
         // An edit wins everywhere, and real conflicts are still counted.
-        fr.save_account(Some("cash"), "Espèces", AccountType::Asset, "").unwrap();
+        fr.save_account(Some("cash"), "Espèces", AccountType::Asset, "", "").unwrap();
         assert_eq!(en.merge(&fr).0.account("cash").unwrap().name, "Espèces");
         let (mut x, mut y) = (en.clone(), en.clone());
         for (b, name) in [(&mut x, "One"), (&mut y, "Two")] {
@@ -1085,7 +1113,7 @@ mod tests {
         assert_eq!((b.raw_bal("cash", "2026-11-31"), b.raw_bal("loan", "2026-11-31"), b.raw_bal("opening", "2026-11-31")), (3000.0, -2000.0, -22000.5));
         assert_eq!(b.totals(&b.entries), Totals { inc: 0.0, exp: 0.0 }, "not income");
         let rows: Vec<(String, f64)> = b.opening_rows().into_iter().map(|(a, v)| (a.id.clone(), v)).collect();
-        assert_eq!(rows, [("cash", 3000.0), ("bank", 21000.5), ("wallet", 0.0), ("savings", 0.0), ("loan", 2000.0)].map(|(i, v)| (i.to_string(), v)));
+        assert_eq!(rows, [("bank", 21000.5), ("savings", 0.0), ("wallet", 0.0), ("cash", 3000.0), ("loan", 2000.0)].map(|(i, v)| (i.to_string(), v)));
         assert_eq!(b.opening_date(), Some("2026-11-01"));
 
         // Changing replaces, everywhere; the user's own equity entries stay.
@@ -1137,7 +1165,7 @@ mod tests {
         let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "inf", date: "2026-11-20", memo: "" };
         for amount in ["inf", "1e400", "NaN"] {
             assert!(b.add_entry(&NewEntry { amount, ..f }, "x".into()).is_err(), "{amount}");
-            let id = b.save_account(None, "Budget", AccountType::Expense, amount).unwrap();
+            let id = b.save_account(None, "Budget", AccountType::Expense, amount, "").unwrap();
             assert_eq!(b.account(&id).unwrap().budget, 0.0, "{amount}");
         }
         assert!(Book::from_json(&b.to_json()).is_ok());
@@ -1189,7 +1217,7 @@ mod tests {
     #[test]
     fn new_account_ids_are_unique() {
         let mut b = demo();
-        let id = b.save_account(None, "Cash", AccountType::Asset, "").unwrap();
+        let id = b.save_account(None, "Cash", AccountType::Asset, "", "").unwrap();
         assert_eq!(id, "cash-2");
     }
 }

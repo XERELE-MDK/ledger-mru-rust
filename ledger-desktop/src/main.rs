@@ -75,6 +75,67 @@ fn ss(s: impl AsRef<str>) -> SharedString {
     SharedString::from(s.as_ref())
 }
 
+/// The company that makes the app, shown under About ("" until chosen).
+const MADE_BY: &str = "";
+
+/// Tone of an account in tables: 1 the "have" side (assets, income), 2 the
+/// "owe / spend" side, 0 equity.
+fn tone(k: AccountType) -> i32 {
+    match k {
+        AccountType::Asset | AccountType::Income => 1,
+        AccountType::Liability | AccountType::Expense => 2,
+        AccountType::Equity => 0,
+    }
+}
+
+/// Groups of accounts: by class in Accountant mode (number order), by type
+/// otherwise. Empty groups are left out.
+fn group_accounts<T>(pro: bool, rows: Vec<(&Account, T)>) -> Vec<(String, Vec<(&Account, T)>)> {
+    let mut out: Vec<(String, Vec<(&Account, T)>)> = Vec::new();
+    let mut rows: Vec<Option<(&Account, T)>> = rows.into_iter().map(Some).collect();
+    let keys: Vec<u8> = if pro { (1..=7).collect() } else { (0..5).collect() };
+    for k in keys {
+        let mut g: Vec<(&Account, T)> = Vec::new();
+        for r in rows.iter_mut() {
+            let hit = r.as_ref().is_some_and(|(a, _)| if pro { a.class() == k } else { a.kind.rank() == k as usize });
+            if hit {
+                g.push(r.take().unwrap());
+            }
+        }
+        if pro {
+            g.sort_by(|x, y| by_code(x.0, y.0));
+        }
+        if !g.is_empty() {
+            let title = if pro { format!("Class {k} · {}", class_name(k)) } else { AccountType::ORDER[k as usize].group_label().to_string() };
+            out.push((title.to_uppercase(), g));
+        }
+    }
+    out
+}
+
+fn st_row(pro: bool, a: &Account, shade: bool) -> StRow {
+    StRow {
+        label: ss(&a.name),
+        code: ss(if pro { a.code.as_str() } else { "" }),
+        tone: tone(a.kind),
+        shade,
+        ..Default::default()
+    }
+}
+
+fn st_title(text: &str, tone: i32) -> StRow {
+    StRow { label: ss(text), style: 1, tone, ..Default::default() }
+}
+
+fn st_subtotal(amount: String) -> StRow {
+    StRow { label: ss("Subtotal"), amount: ss(amount), style: 2, ..Default::default() }
+}
+
+/// "30 Nov 2026"
+fn day_year(d: &str) -> String {
+    format!("{} {}", day_short(d), &d[..4])
+}
+
 fn kind_index(k: Kind) -> i32 {
     match k {
         Kind::Expense => 0,
@@ -230,27 +291,98 @@ fn refresh(ui: &AppWindow, st: &State) {
         s.set_l_tot_cr(ss(b.fmt(tcr)));
     }
 
-    // ── trial balance
+    // ── trial balance, grouped, with subtotals
+    let pro = b.mode == Mode::Pro;
     let (mut tdr, mut tcr) = (0.0, 0.0);
-    let mut tb = Vec::new();
+    let mut bal = Vec::new();
     for a in &acc {
         let r = b.raw_bal(&a.id, &end);
         if r.abs() < 0.005 {
             continue;
         }
         if r > 0.0 { tdr += r } else { tcr -= r }
-        tb.push(TbRow {
-            name: ss(&a.name),
-            kind: ss(a.kind.label()),
-            dr: ss(if r > 0.0 { b.fmt(r) } else { String::new() }),
-            cr: ss(if r < 0.0 { b.fmt(-r) } else { String::new() }),
-        });
+        bal.push((*a, r));
+    }
+    let opt = |v: f64| ss(if v.abs() < 0.005 { String::new() } else { b.fmt(v) });
+    let mut tb = Vec::new();
+    for (title, g) in group_accounts(pro, bal) {
+        tb.push(st_title(&title, 0));
+        for (i, (a, r)) in g.iter().enumerate() {
+            tb.push(StRow { dr: opt(r.max(0.0)), cr: opt((-r).max(0.0)), ..st_row(pro, a, i % 2 == 1) });
+        }
+        if g.len() > 1 {
+            let dr: f64 = g.iter().map(|x| x.1.max(0.0)).sum();
+            let cr: f64 = g.iter().map(|x| (-x.1).max(0.0)).sum();
+            tb.push(StRow { dr: opt(dr), cr: opt(cr), ..st_subtotal(String::new()) });
+        }
     }
     s.set_tb_rows(model(tb));
     s.set_tb_dr(ss(b.fmt(tdr)));
     s.set_tb_cr(ss(b.fmt(tcr)));
     s.set_tb_balanced((tdr - tcr).abs() < 0.01);
-    s.set_tb_asat(ss(format!("{} {}", day_short(&format!("{ym}-{:02}", days_in(ym))), &ym[..4])));
+    let last = format!("{ym}-{:02}", days_in(ym));
+    s.set_tb_asat(ss(day_year(&last)));
+
+    // ── income statement
+    let from = if s.get_is_year() { format!("{}-01-01", &ym[..4]) } else { format!("{ym}-01") };
+    let is = b.income_statement(&from, &last);
+    let lines = |rows: &[(Account, f64)], total: f64| -> Vec<StRow> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, (a, v))| StRow {
+                amount: ss(b.fmt(*v)),
+                frac: if total > 0.0 { (*v / total).max(0.0) as f32 } else { 0.0 },
+                negative: *v < 0.0,
+                ..st_row(pro, a, i % 2 == 1)
+            })
+            .collect()
+    };
+    s.set_is_period(ss(format!("From {} to {}", day_year(&from), day_year(&last))));
+    s.set_is_income(model(lines(&is.income, is.total_income)));
+    s.set_is_expense(model(lines(&is.expense, is.total_expense)));
+    s.set_is_tot_inc(ss(b.fmt(is.total_income)));
+    s.set_is_tot_exp(ss(b.fmt(is.total_expense)));
+    s.set_is_result(ss(format!("{}{}", if is.result() >= 0.0 { "+" } else { "−" }, b.fmt(is.result().abs()))));
+    s.set_is_profit(is.result() >= 0.0);
+    s.set_is_empty(is.income.is_empty() && is.expense.is_empty());
+
+    // ── balance sheet
+    let bs = b.balance_sheet(&end);
+    let plain = |rows: &[(Account, f64)]| -> Vec<StRow> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, (a, v))| StRow { amount: ss(b.fmt(*v)), negative: *v < 0.0, ..st_row(pro, a, i % 2 == 1) })
+            .collect()
+    };
+    let mut assets = Vec::new();
+    for (title, g) in group_accounts(pro, bs.assets.iter().map(|(a, v)| (a, *v)).collect()) {
+        if pro {
+            assets.push(st_title(&title, 1));
+        }
+        let owned: Vec<(Account, f64)> = g.into_iter().map(|(a, v)| (a.clone(), v)).collect();
+        assets.extend(plain(&owned));
+    }
+    let mut passif = vec![st_title("EQUITY", 2)];
+    passif.extend(plain(&bs.equity));
+    passif.push(StRow {
+        label: ss("Result to date"),
+        amount: ss(b.fmt(bs.result)),
+        negative: bs.result < 0.0,
+        shade: bs.equity.len() % 2 == 1,
+        tone: if bs.result < 0.0 { 2 } else { 1 },
+        ..Default::default()
+    });
+    passif.push(st_subtotal(b.fmt(bs.total_equity)));
+    if !bs.liabilities.is_empty() {
+        passif.push(st_title("DEBTS", 2));
+        passif.extend(plain(&bs.liabilities));
+        passif.push(st_subtotal(b.fmt(bs.total_liabilities)));
+    }
+    s.set_bs_assets(model(assets));
+    s.set_bs_passif(model(passif));
+    s.set_bs_tot_a(ss(b.fmt(bs.total_assets)));
+    s.set_bs_tot_p(ss(b.fmt(bs.total_equity + bs.total_liabilities)));
+    s.set_bs_balanced(bs.balanced());
 
     // ── month over month
     let raw: Vec<(String, Totals)> = (0..6)
@@ -326,21 +458,25 @@ fn refresh(ui: &AppWindow, st: &State) {
     s.set_bud_total(ss(f0(btot)));
     s.set_bud_frac(if btot > 0.0 { (bsp / btot) as f32 } else { 0.0 });
 
-    // ── accounts
+    // ── accounts: by type, or by class in Accountant mode
+    s.set_unnumbered(b.unnumbered() as i32);
+    s.set_app_version(ss(env!("CARGO_PKG_VERSION")));
+    s.set_about_made_by(ss(MADE_BY));
     s.set_acct_groups(model(
-        AccountType::ORDER
-            .iter()
-            .filter(|t| acc.iter().any(|a| a.kind == **t))
-            .map(|t| AcctGroup {
-                label: ss(t.group_label().to_uppercase()),
-                hint: ss(t.hint()),
+        group_accounts(pro, acc.iter().map(|a| (*a, ())).collect())
+            .into_iter()
+            .map(|(title, g)| AcctGroup {
+                hint: ss(if pro { "" } else { g[0].0.kind.hint() }),
+                label: ss(title),
                 items: model(
-                    acc.iter()
-                        .filter(|a| a.kind == *t)
+                    g.into_iter()
+                        .map(|(a, ())| a)
                         .map(|a| AcctRow {
                             id: ss(&a.id),
                             name: ss(&a.name),
-                            meta: ss(if a.kind == AccountType::Expense && a.budget > 0.0 {
+                            code: ss(if pro { a.code.as_str() } else { "" }),
+                            tone: tone(a.kind),
+                            meta: ss(if pro { format!("{} · ", a.kind.label()) } else { String::new() } + &if a.kind == AccountType::Expense && a.budget > 0.0 {
                                 format!("Budget {} / month", f0(a.budget))
                             } else if matches!(a.kind, AccountType::Income | AccountType::Expense) {
                                 "Total to date".into()
@@ -844,6 +980,8 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
                 s.set_af_name(ss(&a.name));
                 s.set_af_type(a.kind.rank() as i32);
                 s.set_af_budget(ss(if a.budget > 0.0 { f2(a.budget, false).replace(',', "") } else { String::new() }));
+                s.set_af_code(ss(&a.code));
+                s.set_af_code_hint(ss(suggest_code(a.kind, &st.book.codes_except(Some(&a.id)))));
                 st.open_account = Some(a.id);
             }
             None => {
@@ -851,16 +989,42 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
                 s.set_af_name(SharedString::new());
                 s.set_af_type(4);
                 s.set_af_budget(SharedString::new());
+                // Accountant mode proposes the next free number.
+                let hint = suggest_code(AccountType::Expense, &st.book.codes_except(None));
+                s.set_af_code(ss(if st.book.mode == Mode::Pro { hint.as_str() } else { "" }));
+                s.set_af_code_hint(ss(hint));
                 st.open_account = None;
             }
         }
         s.set_overlay(3);
     });
+    on!(on_af_type_changed, |ui, st, _t| {
+        // A new type gets a new proposal, unless the user typed a number.
+        let s = ui.global::<Store>();
+        let kind = AccountType::ORDER[s.get_af_type().clamp(0, 4) as usize];
+        let used = st.book.codes_except(st.open_account.as_deref());
+        let old = s.get_af_code_hint();
+        let hint = suggest_code(kind, &used);
+        if s.get_af_code() == old {
+            s.set_af_code(ss(&hint));
+        }
+        s.set_af_code_hint(ss(hint));
+    });
+    on!(on_number_accounts, |ui, st, t| {
+        let n = st.book.number_accounts();
+        persist(&ui, &st, t);
+        refresh(&ui, &st);
+        t.show(&ui, &format!("{n} account(s) numbered. Click an account to change its number."), false);
+    });
+    on!(on_set_is_year, |ui, st, _t, year: bool| {
+        ui.global::<Store>().set_is_year(year);
+        refresh(&ui, &st);
+    });
     on!(on_save_account, |ui, st, t| {
         let s = ui.global::<Store>();
         let kind = AccountType::ORDER[s.get_af_type().clamp(0, 4) as usize];
         let id = st.open_account.clone();
-        match st.book.save_account(id.as_deref(), &s.get_af_name(), kind, &s.get_af_budget()) {
+        match st.book.save_account(id.as_deref(), &s.get_af_name(), kind, &s.get_af_budget(), &s.get_af_code()) {
             Ok(_) => {
                 persist(&ui, &st, t);
                 s.set_overlay(0);
@@ -955,6 +1119,13 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
         let p = PathBuf::from(ui.global::<Store>().get_io_path().trim());
         match std::fs::write(&p, st.book.to_json()) {
             Ok(()) => t.show(&ui, &format!("Exported {} entries", st.book.entries.len()), false),
+            Err(e) => t.show(&ui, &format!("Export failed: {e}"), false),
+        }
+    });
+    on!(on_export_csv, |ui, st, t| {
+        let p = PathBuf::from(ui.global::<Store>().get_io_path().trim()).with_extension("csv");
+        match std::fs::write(&p, st.book.journal_csv()) {
+            Ok(()) => t.show(&ui, &format!("Exported {} lines to {}", st.book.csv_rows(), p.display()), false),
             Err(e) => t.show(&ui, &format!("Export failed: {e}"), false),
         }
     });
@@ -1153,7 +1324,7 @@ mod shots {
         assert!(st.borrow().book.entries.is_empty() && !s.get_only_demo() && s.get_demo_count() == 0);
         for tab in 0..5 {
             s.set_tab(tab);
-            for report in 0..3 {
+            for report in 0..5 {
                 s.set_report(report);
                 snap(&format!("0_empty_{tab}_{report}"));
             }
@@ -1197,11 +1368,39 @@ mod shots {
         snap("5_monthly");
         s.set_report(2);
         snap("6_budgets");
+        s.set_report(3);
+        snap("6a_income_statement");
+        s.set_report(4);
+        snap("6b_balance_sheet");
         s.set_tab(4);
         snap("7_accounts");
         s.invoke_set_mode(true);
         s.set_tab(1);
         snap("8_journal_pro");
+        s.set_tab(3);
+        s.set_report(0);
+        snap("8a_trial_balance_pro");
+        s.invoke_set_is_year(true);
+        s.set_report(3);
+        snap("8b_income_statement_year_pro");
+        s.invoke_set_is_year(false);
+        s.set_report(4);
+        assert!(s.get_bs_balanced());
+        snap("8c_balance_sheet_pro");
+        s.set_tab(4);
+        snap("8d_accounts_by_class");
+        s.invoke_open_account("".into());
+        assert_eq!(s.get_af_code().as_str(), "602", "next free expense number");
+        s.set_af_type(3);
+        s.invoke_af_type_changed();
+        assert_eq!(s.get_af_code().as_str(), "702");
+        s.set_af_code("601".into());
+        s.set_af_name("Clash".into());
+        s.invoke_save_account();
+        assert!(s.get_af_error().contains("class 7"), "{}", s.get_af_error());
+        snap("8e_account_number_error");
+        s.invoke_close_overlay();
+        s.invoke_set_mode(false);
         s.invoke_set_mode(false);
         s.set_tab(0);
         s.invoke_open_add();
