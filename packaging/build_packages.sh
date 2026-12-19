@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Linux packages of Ledger MRU (Rust + Slint) into dist/:
+# Builds the Linux packages of Daftar (Rust + Slint) into dist/:
 #   *.pkg.tar.zst  Arch, Manjaro…              sudo pacman -U <file>      (if makepkg is installed)
 #   *.deb          Debian 12+, Ubuntu 22.04+   sudo apt install ./<file>
 #   *.rpm          Fedora 35+, openSUSE…       sudo dnf install ./<file>  (if rpmbuild is installed)
@@ -18,7 +18,7 @@ say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 build=1; [[ ${1:-} == --no-build ]] && build=0
 
 pkg=ledger-mru
-desc="Personal double-entry ledger in ouguiya (MRU), desktop app (Rust + Slint)"
+desc="Daftar: personal double-entry ledger in ouguiya (MRU) and other currencies, desktop app (Rust + Slint)"
 url=https://github.com/XERELE-MDK/ledger-mru-rust
 ver=$(grep -m1 '^version' "$root/Cargo.toml" | cut -d'"' -f2)
 bin=$root/target/release/ledger-desktop

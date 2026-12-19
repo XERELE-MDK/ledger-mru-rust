@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Ledger MRU
+Name=Daftar
 GenericName=Comptabilité personnelle
-Comment=Comptabilité personnelle en ouguiya (partie double)
+Comment=Comptabilité personnelle en partie double, en ouguiya et en devises
 Exec=ledger-desktop
 Icon=app.mru.ledger
 Terminal=false

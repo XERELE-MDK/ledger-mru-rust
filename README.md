@@ -1,4 +1,6 @@
-# Ledger MRU — Rust
+# Daftar — Rust
+
+*Formerly **Ledger MRU**: renamed in 1.4, when other currencies arrived. Repositories, file names and the Android package keep the old name, so updates and sync keep working.*
 
 [![CI](https://github.com/XERELE-MDK/ledger-mru-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/XERELE-MDK/ledger-mru-rust/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/XERELE-MDK/ledger-mru-rust)](https://github.com/XERELE-MDK/ledger-mru-rust/releases/latest)
@@ -76,7 +78,7 @@ Pick the [Flutter version](https://github.com/XERELE-MDK/ledger-mru-flutter) if 
 | 📸 [Screenshot scenario](docs/screenshots/FUNCTIONALITY.md) | The whole UI played without a window — also an end-to-end test |
 | 📦 [Linux packages](docs/linux-packages/FUNCTIONALITY.md) | How the four packages are built |
 
-## The Ledger MRU family
+## The Daftar family
 
 | Repository | What | For |
 |---|---|---|

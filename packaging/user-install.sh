@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs this Ledger MRU build for the current user only (no sudo), in ~/.local.
+# Installs this Daftar build for the current user only (no sudo), in ~/.local.
 #   ./install.sh            install or update
 #   ./install.sh --remove   uninstall (your ledger data is not touched)
 # Layout of this folder: usr/ (→ ~/.local, ~/.local/share) and maybe opt/ (→ ~/.local/opt).

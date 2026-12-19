@@ -1,4 +1,4 @@
-//! Ledger MRU — desktop (Slint). Rust owns the state; the UI only renders what
+//! Daftar — desktop (Slint). Rust owns the state; the UI only renders what
 //! `refresh()` pushes into the `Store` global and calls back on user actions.
 
 use std::cell::RefCell;
