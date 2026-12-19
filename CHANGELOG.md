@@ -7,6 +7,10 @@ The three repositories ([rust](https://github.com/XERELE-MDK/ledger-mru-rust), [
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-19
+
+> 1.3.0 was never published: its changes ship here, with the currencies.
+
 ### Added
 - **Currencies** (EUR, USD, JPY), same rules and JSON keys as the Android app: currency field on accounts, rate and "Get the rate" in the entry form, Exchange rates card, Revalue panel ([doc](docs/currencies/FUNCTIONALITY.md)). Rates are downloaded with `ureq` + rustls and kept in `ledger.rates.json`.
 - **Income statement** and **balance sheet** in Reports, side by side ([doc](docs/screens/FUNCTIONALITY.md)).
@@ -17,6 +21,7 @@ The three repositories ([rust](https://github.com/XERELE-MDK/ledger-mru-rust), [
 - New **logo** (window and Linux package icon), made in ledger-mru-flutter `branding/`.
 - `tools/bench_desktop.py`: start-up time and memory of the desktop apps.
 ### Changed
+- The app is now called **Daftar** (ledger, notebook in Arabic / Hassaniya) instead of Ledger MRU, since it is no longer MRU only. Repositories, file names and package ids are unchanged.
 - Trial balance grouped with subtotals; shaded rows.
 - Documentation and README are now in English.
 
@@ -54,5 +59,6 @@ The three repositories ([rust](https://github.com/XERELE-MDK/ledger-mru-rust), [
 ### Added
 - New icon, Linux packages, glibc 2.34 compatibility.
 
+[1.4.0]: https://github.com/XERELE-MDK/ledger-mru-rust/releases/tag/v1.4.0
 [1.2.0]: https://github.com/XERELE-MDK/ledger-mru-rust/releases/tag/v1.2.0
 [1.1.3]: https://github.com/XERELE-MDK/ledger-mru-rust/releases/tag/v1.1.3
