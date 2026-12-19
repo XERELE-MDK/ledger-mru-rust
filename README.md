@@ -46,6 +46,7 @@ Pick the [Flutter version](https://github.com/XERELE-MDK/ledger-mru-flutter) if 
 | Themes | Organic light / dark (follows the system) | 6 themes, each with its own fonts |
 | Home screens | 1 | 4 |
 | Sync, import / export, opening balances, budgets | ✅ | ✅ |
+| Currencies (EUR, USD, JPY), revaluation | ✅ | ✅ |
 | Income statement, balance sheet, account numbers, CSV export | ✅ | ✅ |
 
 ## Two-minute tour
@@ -66,6 +67,7 @@ Pick the [Flutter version](https://github.com/XERELE-MDK/ledger-mru-flutter) if 
 | 🖥️ [Screens](docs/screens/FUNCTIONALITY.md) | Home, Journal, Ledger, Reports (trial balance, income statement, balance sheet, 6 months, budgets) |
 | 🗂️ [Accounts and budgets](docs/accounts-and-budgets/FUNCTIONALITY.md) | Create, edit, delete; monthly budget |
 | 🏁 [Opening balances](docs/opening-balances/FUNCTIONALITY.md) | Your starting point as one balanced entry |
+| 💱 [Currencies](docs/currencies/FUNCTIONALITY.md) | EUR, USD and JPY accounts, exchange rates, revaluation |
 | 🧪 [Empty book and demo](docs/empty-book-and-demo/FUNCTIONALITY.md) | Try it, then start clean |
 | 🌓 [Appearance](docs/appearance/FUNCTIONALITY.md) | System, Light or Dark |
 | 📤 [Import and export](docs/import-export/FUNCTIONALITY.md) | One JSON file shared by all three versions |

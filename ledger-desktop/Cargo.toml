@@ -7,6 +7,8 @@ version.workspace = true
 dirs = "7.0.0"
 ledger-core = { version = "1.2.0", path = "../ledger-core" }
 slint = { version = "1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [build-dependencies]
 slint-build = "1.19.0"

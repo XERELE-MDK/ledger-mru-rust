@@ -7,6 +7,7 @@
 pub mod chart;
 pub mod folder;
 pub mod format;
+pub mod fx;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub use chart::*;
 pub use format::*;
+pub use fx::*;
 
 // ───────────────────────── Model ─────────────────────────
 
@@ -79,6 +81,17 @@ pub struct Account {
     /// first digit is the class (see `chart.rs`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// Currency the account is held in ("EUR", "USD", "JPY"), "" = MRU. Only
+    /// assets and liabilities; their lines carry the currency amount (`fx`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cur: String,
+}
+
+impl Account {
+    /// Held in a currency other than the book's.
+    pub fn foreign(&self) -> bool {
+        !self.cur.is_empty()
+    }
 }
 
 fn is_zero_i64(v: &i64) -> bool {
@@ -112,8 +125,24 @@ pub fn new_entry_id() -> String {
 pub struct Line {
     /// Account id.
     pub a: String,
+    /// Debit and credit, always in MRU.
     pub dr: f64,
     pub cr: f64,
+    /// On an account held in a currency: the amount in that currency, on the
+    /// same side as dr / cr. None for MRU accounts; 0 for a revaluation line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx: Option<f64>,
+}
+
+impl Line {
+    /// Signed amount in the account's currency (debit +, credit −).
+    pub fn fx_raw(&self) -> f64 {
+        match self.fx {
+            Some(v) if self.dr > 0.0 => v,
+            Some(v) => -v,
+            None => 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +246,12 @@ impl Book {
         if let Some(e) = b.entries.iter().find(|e| !e.is_balanced()) {
             return Err(format!("Entry \"{}\" ({}) is not balanced.", e.memo, e.date));
         }
+        if b.accounts.iter().any(|a| !a.cur.is_empty() && !(a.cur.len() == 3 && a.cur.bytes().all(|c| c.is_ascii_uppercase()))) {
+            return Err("Invalid ledger file: unknown currency.".into());
+        }
+        if let Some(e) = b.entries.iter().find(|e| e.lines.iter().any(|l| l.fx.is_some_and(|v| !(v >= 0.0 && v.is_finite())))) {
+            return Err(format!("Entry \"{}\" has an invalid currency amount.", e.memo));
+        }
         if let Some(e) = b.entries.iter().find(|e| e.lines.iter().any(|l| b.account(&l.a).is_none())) {
             return Err(format!("Entry \"{}\" uses an unknown account.", e.memo));
         }
@@ -288,6 +323,7 @@ impl Book {
             budget,
             updated_at: 0,
             code: code.into(),
+            cur: String::new(),
         };
         // Same numbers as the Android demo (seedData in model.dart).
         let accounts = vec![
@@ -317,7 +353,7 @@ impl Book {
             entries.push(Entry { id: format!("s{tag}-{n}"), date, memo: memo.into(), lines });
             n += 1;
         };
-        let l = |a: &str, dr: f64, cr: f64| Line { a: a.into(), dr, cr };
+        let l = |a: &str, dr: f64, cr: f64| Line { a: a.into(), dr, cr, fx: None };
         push(
             format!("{}-01", ym_shift(ym0, -2)),
             "Opening balances",
@@ -524,6 +560,18 @@ pub struct NewEntry<'a> {
     pub amount: &'a str,
     pub date: &'a str,
     pub memo: &'a str,
+    /// MRU for one unit of the amount's currency, when an account holds one.
+    pub rate: &'a str,
+    /// Amount received in a second currency (EUR account → USD account).
+    pub other: &'a str,
+}
+
+/// Currencies of a new entry: the one the amount is typed in ("" = MRU),
+/// and a second one when both accounts hold different currencies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntryCurrencies {
+    pub main: String,
+    pub other: String,
 }
 
 impl Book {
@@ -536,9 +584,43 @@ impl Book {
         }
     }
 
+    fn cur_of(&self, id: &str) -> &str {
+        self.account(id).map_or("", |a| a.cur.as_str())
+    }
+
+    /// Currency of the amount typed: the one paid from, else the one received
+    /// in; plus the second currency when both differ. Same as the Android form.
+    pub fn entry_currencies(&self, f: &NewEntry) -> EntryCurrencies {
+        let (dr, cr) = self.sides(f);
+        let (cd, cc) = (self.cur_of(dr), self.cur_of(cr));
+        EntryCurrencies {
+            main: if cc.is_empty() { cd } else { cc }.to_string(),
+            other: if !cd.is_empty() && !cc.is_empty() && cd != cc { cd.to_string() } else { String::new() },
+        }
+    }
+
+    /// The MRU amount of the form (amount × rate), 0 when not valid yet.
+    pub fn entry_mru(&self, f: &NewEntry) -> f64 {
+        let c = self.entry_currencies(f);
+        let rate = if c.main.is_empty() { 1.0 } else { parse_amount(f.rate) };
+        round2(parse_amount(f.amount) * rate)
+    }
+
     /// Validates the form and appends the entry. Returns the new entry's id.
     pub fn add_entry(&mut self, f: &NewEntry, id: String) -> Result<String, String> {
-        let amt = parse_amount(f.amount);
+        let typed = parse_amount(f.amount);
+        if !(typed > 0.0) {
+            return Err("Enter an amount above 0.".into());
+        }
+        let curs = self.entry_currencies(f);
+        if !curs.main.is_empty() && !(parse_amount(f.rate) > 0.0) {
+            return Err("Enter the exchange rate.".into());
+        }
+        let other_amt = if curs.other.is_empty() { 0.0 } else { parse_amount(f.other) };
+        if !curs.other.is_empty() && !(other_amt > 0.0) {
+            return Err("Enter the amount received.".into());
+        }
+        let amt = self.entry_mru(f);
         if !(amt > 0.0) {
             return Err("Enter an amount above 0.".into());
         }
@@ -566,11 +648,17 @@ impl Book {
             date: f.date.to_string(),
             memo,
             lines: vec![
-                Line { a: dr.into(), dr: amt, cr: 0.0 },
-                Line { a: cr.into(), dr: 0.0, cr: amt },
+                Line { a: dr.into(), dr: amt, cr: 0.0, fx: self.fx_for(dr, &curs, typed, other_amt) },
+                Line { a: cr.into(), dr: 0.0, cr: amt, fx: self.fx_for(cr, &curs, typed, other_amt) },
             ],
         });
         Ok(id)
+    }
+
+    /// The amount of account `id` in its own currency, None for MRU.
+    fn fx_for(&self, id: &str, c: &EntryCurrencies, typed: f64, other: f64) -> Option<f64> {
+        let cur = self.cur_of(id);
+        (!cur.is_empty()).then(|| round_cur(if cur == c.main { typed } else { other }, cur))
     }
 
     /// Removes the entry and records a tombstone so the deletion syncs.
@@ -647,7 +735,7 @@ impl Book {
             }
             if v > 0.0 {
                 let (dr, cr) = if a.kind.debit_normal() { (v, 0.0) } else { (0.0, v) };
-                lines.push(Line { a: id.clone(), dr, cr });
+                lines.push(Line { a: id.clone(), dr, cr, fx: None });
             }
         }
         let old: Vec<String> = self.entries.iter().filter(|e| is_opening_entry(&e.id)).map(|e| e.id.clone()).collect();
@@ -657,7 +745,7 @@ impl Book {
         let diff = (lines.iter().map(|l| l.dr - l.cr).sum::<f64>() * 100.0).round() / 100.0;
         if diff != 0.0 {
             let a = self.opening_account();
-            lines.push(if diff > 0.0 { Line { a, dr: 0.0, cr: diff } } else { Line { a, dr: -diff, cr: 0.0 } });
+            lines.push(if diff > 0.0 { Line { a, dr: 0.0, cr: diff, fx: None } } else { Line { a, dr: -diff, cr: 0.0, fx: None } });
         }
         for id in &old {
             self.delete_entry(id);
@@ -718,7 +806,7 @@ impl Book {
                     k += 1;
                 }
                 self.deleted_accounts.retain(|t| t.id != new_id);
-                self.accounts.push(Account { id: new_id.clone(), name: name.into(), kind, budget, updated_at: now_ms(), code: code.into() });
+                self.accounts.push(Account { id: new_id.clone(), name: name.into(), kind, budget, updated_at: now_ms(), code: code.into(), cur: String::new() });
                 Ok(new_id)
             }
         }
@@ -790,7 +878,7 @@ impl Book {
             match entries.iter().find(|x| x.id == e.id) {
                 Some(x) => {
                     // The same demo entry in two languages is no conflict: each keeps its own.
-                    if x != e && !is_demo_entry(&e.id) {
+                    if x != e && !is_demo_entry(&e.id) && !same_but_fx(x, e) {
                         r.conflicts += 1;
                     }
                 }
@@ -811,10 +899,14 @@ impl Book {
             if let Some(x) = accounts.iter().find(|x| x.id == a.id).filter(|_| a.code.is_empty()) {
                 a.code = x.code.clone();
             }
+            // Nor do versions before 1.4 of currencies.
+            if let Some(x) = accounts.iter().find(|x| x.id == a.id).filter(|_| a.cur.is_empty()) {
+                a.cur = x.cur.clone();
+            }
             match accounts.iter_mut().find(|x| x.id == a.id) {
                 Some(x) if a.updated_at > x.updated_at => {
                     // Only a visible change counts (not a bare timestamp bump).
-                    if (&x.name, x.kind, x.budget, &x.code) != (&a.name, a.kind, a.budget, &a.code) {
+                    if (&x.name, x.kind, x.budget, &x.code, &x.cur) != (&a.name, a.kind, a.budget, &a.code, &a.cur) {
                         r.accounts_updated += 1;
                     }
                     *x = a.clone();
@@ -883,7 +975,7 @@ mod tests {
     #[test]
     fn simple_expense_and_income_write_the_right_sides() {
         let mut b = demo();
-        let f = NewEntry { kind: Kind::Expense, cat: "transport", via: "cash", dr: "", cr: "", amount: "300", date: "2030-01-05", memo: "" };
+        let f = NewEntry { kind: Kind::Expense, cat: "transport", via: "cash", dr: "", cr: "", amount: "300", date: "2030-01-05", memo: "", rate: "", other: "" };
         b.add_entry(&f, "t1".into()).unwrap();
         let e = b.entries.last().unwrap();
         assert_eq!((e.lines[0].a.as_str(), e.lines[1].a.as_str()), ("transport", "cash"));
@@ -898,7 +990,7 @@ mod tests {
     #[test]
     fn validation_errors() {
         let mut b = demo();
-        let f = NewEntry { kind: Kind::Transfer, cat: "cash", via: "cash", dr: "", cr: "", amount: "10", date: "2030-01-05", memo: "" };
+        let f = NewEntry { kind: Kind::Transfer, cat: "cash", via: "cash", dr: "", cr: "", amount: "10", date: "2030-01-05", memo: "", rate: "", other: "" };
         assert!(b.add_entry(&f, "x".into()).unwrap_err().contains("different"));
         let f = NewEntry { amount: "0", ..f };
         assert!(b.add_entry(&f, "x".into()).is_err());
@@ -1016,7 +1108,7 @@ mod tests {
         pc.delete_entry(&victim);
         let id = pc
             .add_entry(
-                &NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "99", date: "2026-11-20", memo: "" },
+                &NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "99", date: "2026-11-20", memo: "", rate: "", other: "" },
                 new_entry_id(),
             )
             .unwrap();
@@ -1044,7 +1136,7 @@ mod tests {
     fn starting_empty_removes_the_demo_and_nothing_else() {
         let mut b = demo();
         let n = b.entries.len();
-        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "40", date: "2026-11-20", memo: "Mine" };
+        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "40", date: "2026-11-20", memo: "Mine", rate: "", other: "" };
         b.add_entry(&f, new_entry_id()).unwrap();
         let (accounts, other) = (b.accounts.clone(), b.clone());
         assert_eq!((b.demo_count(), b.remove_demo()), (n, n));
@@ -1087,7 +1179,7 @@ mod tests {
             b.accounts[0].name = name.into();
         }
         assert_eq!(x.merge(&y).1.conflicts, 1);
-        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "40", date: "2026-11-20", memo: "One" };
+        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "40", date: "2026-11-20", memo: "One", rate: "", other: "" };
         x = en.clone();
         x.add_entry(&f, "e1".into()).unwrap();
         y = en.clone();
@@ -1118,7 +1210,7 @@ mod tests {
 
         // Changing replaces, everywhere; the user's own equity entries stay.
         let phone = b.clone();
-        b.entries.push(Entry { id: "e1".into(), date: "2026-11-02".into(), memo: "Gift".into(), lines: vec![Line { a: "cash".into(), dr: 10.0, cr: 0.0 }, Line { a: "opening".into(), dr: 0.0, cr: 10.0 }] });
+        b.entries.push(Entry { id: "e1".into(), date: "2026-11-02".into(), memo: "Gift".into(), lines: vec![Line { a: "cash".into(), dr: 10.0, cr: 0.0, fx: None }, Line { a: "opening".into(), dr: 0.0, cr: 10.0, fx: None }] });
         b.set_opening("2026-11-01", &a(&[("loan", "500")]), "Opening").unwrap();
         assert_eq!((b.entries.len(), b.raw_bal("opening", "9999"), b.raw_bal("cash", "9999")), (2, 490.0, 10.0));
         assert_eq!(phone.merge(&b).0.entries.len(), 2);
@@ -1162,7 +1254,7 @@ mod tests {
     #[test]
     fn infinite_amounts_never_reach_the_file() {
         let mut b = demo();
-        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "inf", date: "2026-11-20", memo: "" };
+        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount: "inf", date: "2026-11-20", memo: "", rate: "", other: "" };
         for amount in ["inf", "1e400", "NaN"] {
             assert!(b.add_entry(&NewEntry { amount, ..f }, "x".into()).is_err(), "{amount}");
             let id = b.save_account(None, "Budget", AccountType::Expense, amount, "").unwrap();

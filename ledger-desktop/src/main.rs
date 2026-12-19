@@ -39,6 +39,73 @@ struct State {
     peers: usize,
     /// Folder waiting for the user's "merge / use folder data" choice.
     pending_sync: Option<FolderSync>,
+    // ── currencies (1.4)
+    /// Exchange rates known on this computer (rates.json next to ledger.json).
+    rates: Rates,
+    /// The user typed the rate / the second amount of the entry form.
+    rate_typed: bool,
+    other_typed: bool,
+}
+
+/// `ledger.json` → `ledger.rates.json`: exchange rates, kept out of the ledger file.
+fn rates_path(data: &Path) -> PathBuf {
+    data.with_extension("rates.json")
+}
+
+fn save_rates(st: &State) {
+    let _ = std::fs::write(rates_path(&st.path), st.rates.to_json());
+}
+
+/// Downloads the rates of `date` (the latest when it is today), trying each
+/// source in turn. Only public rates are fetched; nothing is sent.
+fn download_rates(date: &str, today: &str) -> Option<std::collections::BTreeMap<String, f64>> {
+    // TLS through ring (no C toolchain needed); harmless when already set.
+    // Public rates only, so the missing post-quantum key exchange is no loss.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
+    rate_urls(date, today).into_iter().find_map(|url| {
+        let body = agent.get(&url).call().ok()?.body_mut().read_to_string().ok()?;
+        rates_from(&url, &body)
+    })
+}
+
+thread_local! {
+    /// Watches the download thread from the UI thread.
+    static RATES_POLL: Timer = Timer::default();
+}
+
+/// Fetches the rates of `date` in the background, then refreshes the UI.
+fn fetch_rates_bg(ui: &AppWindow, st: &Shared, toast: &Rc<Toast>, date: String) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (d, now) = (date.clone(), today());
+    std::thread::spawn(move || {
+        let _ = tx.send(download_rates(&d, &now));
+    });
+    ui.global::<Store>().set_rates_fetching(true);
+    let (w, st, toast) = (ui.as_weak(), st.clone(), toast.clone());
+    RATES_POLL.with(|t| {
+        t.start(TimerMode::Repeated, Duration::from_millis(150), move || {
+            let Ok(res) = rx.try_recv() else { return };
+            RATES_POLL.with(Timer::stop);
+            let Some(ui) = w.upgrade() else { return };
+            let mut st = st.borrow_mut();
+            ui.global::<Store>().set_rates_fetching(false);
+            match res {
+                Some(r) => {
+                    st.rates.put(&date, &r, "online");
+                    save_rates(&st);
+                    st.rate_typed = false;
+                    st.other_typed = false;
+                    toast.show(&ui, "Rates updated", false);
+                }
+                None => toast.show(&ui, "No rate found (no connection?). Type it by hand.", false),
+            }
+            refresh(&ui, &st);
+            refresh_revalue(&ui, &st);
+            update_preview(&ui, &st);
+        });
+    });
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -484,6 +551,7 @@ fn refresh(ui: &AppWindow, st: &State) {
                                 "Balance today".into()
                             }),
                             bal: ss(b.fmt(Book::normal_bal(a, b.raw_bal(&a.id, "9999-12-31")))),
+                            fx: ss(b.fx_bal_text(a, "9999-12-31").unwrap_or_default()),
                         })
                         .collect(),
                 ),
@@ -491,6 +559,23 @@ fn refresh(ui: &AppWindow, st: &State) {
             .collect(),
     ));
     s.set_data_path(ss(st.path.display().to_string()));
+
+    // ── currencies: rates card, revalue button
+    s.set_has_foreign(b.has_foreign());
+    let now = today();
+    s.set_rate_rows(model(
+        CURRENCIES
+            .iter()
+            .map(|c| RateRow {
+                cur: ss(*c),
+                rate: ss(st.rates.at(c, &now).map(fmt_rate).unwrap_or_default()),
+                note: ss(match st.rates.date_of(c, &now) {
+                    Some(d) => format!("{} · {}", day_short(d), if st.rates.source_of.get(d).map(String::as_str) == Some("manual") { "typed by hand" } else { "online" }),
+                    None => "no rate yet".into(),
+                }),
+            })
+            .collect(),
+    ));
 
     s.set_empty_book(b.entries.is_empty());
 
@@ -564,13 +649,60 @@ fn pick(ids: &[String], i: i32) -> String {
 fn update_preview(ui: &AppWindow, st: &State) {
     let s = ui.global::<Store>();
     let (via, dr, cr) = (pick(&st.via_ids, s.get_via_index()), pick(&st.all_ids, s.get_dr_index()), pick(&st.all_ids, s.get_cr_index()));
-    let amount = s.get_f_amount();
-    let f = NewEntry { kind: st.kind, cat: &st.cat, via: &via, dr: &dr, cr: &cr, amount: &amount, date: "", memo: "" };
+    let (amount, date) = (s.get_f_amount(), s.get_f_date());
+    let date = date.trim();
+    let blank = NewEntry { kind: st.kind, cat: &st.cat, via: &via, dr: &dr, cr: &cr, amount: &amount, date, memo: "", rate: "", other: "" };
+    let curs = st.book.entry_currencies(&blank);
+    // Known rate (and converted second amount) where the user typed nothing.
+    if !curs.main.is_empty() && !st.rate_typed {
+        s.set_f_rate(ss(st.rates.at(&curs.main, date).map(fmt_rate).unwrap_or_default()));
+    }
+    let rate_text = if curs.main.is_empty() { String::new() } else { s.get_f_rate().to_string() };
+    let f = NewEntry { rate: &rate_text, ..blank };
+    let mru = st.book.entry_mru(&f);
+    if !curs.other.is_empty() && !st.other_typed {
+        let typed = parse_amount(&amount);
+        let other = st.rates.at(&curs.other, date).filter(|_| typed > 0.0 && mru > 0.0).map(|ro| round_cur(mru / ro, &curs.other));
+        s.set_f_other(ss(other.map(|v| f2(v, false).replace(',', "")).unwrap_or_default()));
+    }
+    s.set_f_cur(ss(&curs.main));
+    s.set_f_cur2(ss(&curs.other));
+    s.set_f_rate_note(ss(match st.rates.date_of(&curs.main, date) {
+        Some(d) if !curs.main.is_empty() && !st.rate_typed => format!("Rate of {}", day_short(d)),
+        _ => String::new(),
+    }));
+    s.set_f_mru_note(ss(if curs.main.is_empty() || parse_amount(&amount) <= 0.0 {
+        String::new()
+    } else {
+        format!("{} = {} MRU", fmt_cur(parse_amount(&amount), &curs.main), st.book.fmt(mru))
+    }));
     let (d, c) = st.book.sides(&f);
     let name = |id: &str| if id.is_empty() { "—".to_string() } else { st.book.name_of(id) };
     s.set_p_dr(ss(name(d)));
     s.set_p_cr(ss(name(c)));
-    s.set_p_amt(ss(st.book.fmt(parse_amount(&amount))));
+    s.set_p_amt(ss(st.book.fmt(mru)));
+}
+
+/// Currency accounts against today's rates (the "Revalue" panel).
+fn refresh_revalue(ui: &AppWindow, st: &State) {
+    let s = ui.global::<Store>();
+    let b = &st.book;
+    let rows = b.revaluation(&st.rates, &today());
+    s.set_rv_rows(model(
+        rows.iter()
+            .filter_map(|r| {
+                let a = b.account(&r.id)?;
+                Some(RvRow {
+                    name: ss(format!("{} · {}", a.name, fmt_cur(Book::normal_bal(a, r.fx), &r.cur))),
+                    rate: ss(format!("1 {} = {} MRU", r.cur, fmt_rate(r.rate))),
+                    book: ss(b.fmt(Book::normal_bal(a, r.book))),
+                    at: ss(b.fmt(Book::normal_bal(a, round2(r.fx * r.rate)))),
+                    diff: ss(b.fmt(r.diff.abs())),
+                    gain: r.diff > 0.0,
+                })
+            })
+            .collect(),
+    ));
 }
 
 fn persist(ui: &AppWindow, st: &State, toast: &Toast) {
@@ -777,6 +909,9 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
         last_sync: None,
         peers: 0,
         pending_sync: None,
+        rates: Rates::default(),
+        rate_typed: false,
+        other_typed: false,
     }));
     {
         let mut s = st.borrow_mut();
@@ -786,6 +921,7 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
             // that copy becomes another device's file: reconnecting offers it.
             save_sync_conf(&s.path, &new_device_id("desktop"), None);
         }
+        s.rates = Rates::from_json(&std::fs::read_to_string(rates_path(&s.path)).unwrap_or_default());
         let (id, folder) = load_sync_conf(&s.path);
         s.device_id = id.clone();
         s.sync = folder.map(|f| FolderSync::new(f, id));
@@ -876,6 +1012,10 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
         s.set_f_date(ss(if t[..7] == st.month { t } else { format!("{}-01", st.month) }));
         s.set_f_amount(SharedString::new());
         s.set_f_memo(SharedString::new());
+        s.set_f_rate(SharedString::new());
+        s.set_f_other(SharedString::new());
+        st.rate_typed = false;
+        st.other_typed = false;
         s.set_f_error(SharedString::new());
         update_preview(&ui, &st);
         s.set_overlay(1);
@@ -899,13 +1039,60 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
         ui.global::<Store>().set_f_error(SharedString::new());
         update_preview(&ui, &st);
     });
+    on!(on_rate_edited, |ui, st, _t| {
+        st.rate_typed = true;
+        ui.global::<Store>().set_f_error(SharedString::new());
+        update_preview(&ui, &st);
+    });
+    on!(on_other_edited, |ui, st, _t| {
+        st.other_typed = true;
+        ui.global::<Store>().set_f_error(SharedString::new());
+    });
+    {
+        let (w, st2, toast2) = (ui.as_weak(), st.clone(), toast.clone());
+        store.on_fetch_rate(move || {
+            let ui = w.unwrap();
+            let date = ui.global::<Store>().get_f_date().trim().to_string();
+            let date = if parse_date(&date).is_some() && date.len() == 10 { date } else { today() };
+            fetch_rates_bg(&ui, &st2, &toast2, date);
+        });
+    }
+    {
+        let (w, st2, toast2) = (ui.as_weak(), st.clone(), toast.clone());
+        store.on_update_rates(move || fetch_rates_bg(&w.unwrap(), &st2, &toast2, today()));
+    }
+    on!(on_set_rate, |ui, st, t, cur: SharedString, text: SharedString| {
+        let v = parse_amount(&text);
+        if v > 0.0 {
+            let one = std::collections::BTreeMap::from([(cur.to_string(), v)]);
+            st.rates.put(&today(), &one, "manual");
+            save_rates(&st);
+            refresh(&ui, &st);
+            t.show(&ui, &format!("Rate saved: 1 {cur} = {} MRU", fmt_rate(v)), false);
+        } else {
+            t.show(&ui, "Enter a rate above 0.", false);
+        }
+    });
+    on!(on_open_revalue, |ui, st, _t| {
+        refresh_revalue(&ui, &st);
+        ui.global::<Store>().set_overlay(5);
+    });
+    on!(on_record_revalue, |ui, st, t| {
+        let rates = st.rates.clone();
+        let n = st.book.revalue(&rates, &today());
+        persist(&ui, &st, t);
+        ui.global::<Store>().set_overlay(0);
+        refresh(&ui, &st);
+        t.show(&ui, &format!("{n} revaluation(s) recorded"), false);
+    });
     on!(on_save_entry, |ui, st, t| {
         let s = ui.global::<Store>();
         let (via, dr, cr) = (pick(&st.via_ids, s.get_via_index()), pick(&st.all_ids, s.get_dr_index()), pick(&st.all_ids, s.get_cr_index()));
         let (amount, date, memo) = (s.get_f_amount(), s.get_f_date(), s.get_f_memo());
+        let (rate, other) = (s.get_f_rate(), s.get_f_other());
         let kind = st.kind;
         let cat = st.cat.clone();
-        let f = NewEntry { kind, cat: &cat, via: &via, dr: &dr, cr: &cr, amount: &amount, date: date.trim(), memo: &memo };
+        let f = NewEntry { kind, cat: &cat, via: &via, dr: &dr, cr: &cr, amount: &amount, date: date.trim(), memo: &memo, rate: &rate, other: &other };
         let id = new_entry_id();
         match st.book.add_entry(&f, id) {
             Ok(_) => {
@@ -982,6 +1169,8 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
                 s.set_af_budget(ss(if a.budget > 0.0 { f2(a.budget, false).replace(',', "") } else { String::new() }));
                 s.set_af_code(ss(&a.code));
                 s.set_af_code_hint(ss(suggest_code(a.kind, &st.book.codes_except(Some(&a.id)))));
+                s.set_af_cur(CURRENCIES.iter().position(|c| *c == a.cur).map_or(0, |i| i as i32 + 1));
+                s.set_af_cur_locked(st.book.account_in_use(&a.id));
                 st.open_account = Some(a.id);
             }
             None => {
@@ -993,6 +1182,8 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
                 let hint = suggest_code(AccountType::Expense, &st.book.codes_except(None));
                 s.set_af_code(ss(if st.book.mode == Mode::Pro { hint.as_str() } else { "" }));
                 s.set_af_code_hint(ss(hint));
+                s.set_af_cur(0);
+                s.set_af_cur_locked(false);
                 st.open_account = None;
             }
         }
@@ -1024,7 +1215,14 @@ fn app(path: PathBuf) -> Result<(AppWindow, Shared), slint::PlatformError> {
         let s = ui.global::<Store>();
         let kind = AccountType::ORDER[s.get_af_type().clamp(0, 4) as usize];
         let id = st.open_account.clone();
-        match st.book.save_account(id.as_deref(), &s.get_af_name(), kind, &s.get_af_budget(), &s.get_af_code()) {
+        let cur = if matches!(kind, AccountType::Asset | AccountType::Liability) || s.get_af_cur_locked() {
+            s.get_af_cur().checked_sub(1).and_then(|i| CURRENCIES.get(i as usize)).copied().unwrap_or("")
+        } else {
+            ""
+        };
+        let saved = st.book.save_account(id.as_deref(), &s.get_af_name(), kind, &s.get_af_budget(), &s.get_af_code());
+        let saved = saved.and_then(|id| st.book.set_currency(&id, cur).map(|()| id));
+        match saved {
             Ok(_) => {
                 persist(&ui, &st, t);
                 s.set_overlay(0);
@@ -1484,7 +1682,7 @@ mod shots {
         assert!(!back.entries.iter().any(|e| e.id == victim.id));
         // The phone adds an entry; Syncthing drops the new file in the folder.
         let mut phone = Book::from_json(&std::fs::read_to_string(&phone_file).unwrap()).unwrap();
-        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "food", cr: "cash", amount: "777", date: &today(), memo: "From the phone" };
+        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "food", cr: "cash", amount: "777", date: &today(), memo: "From the phone", rate: "", other: "" };
         phone.add_entry(&f, new_entry_id()).unwrap();
         std::fs::write(&phone_file, phone.to_json()).unwrap();
         s.invoke_sync_now();
@@ -1508,8 +1706,78 @@ mod shots {
         assert!(!s.get_sync_on());
         assert_eq!(st.borrow().book.entries.len(), before);
         let _ = std::fs::remove_dir_all(&sdir);
+        // Currencies: a euro account, an entry paid in euros, a revaluation.
+        s.invoke_close_overlay();
+        s.set_tab(4);
+        s.invoke_open_account("".into());
+        s.set_af_name("Euros".into());
+        s.set_af_type(0);
+        s.invoke_af_type_changed();
+        s.set_af_cur(1);
+        snap("21_account_in_euros");
+        s.invoke_save_account();
+        assert_eq!(s.get_af_error().as_str(), "");
+        let eur = st.borrow().book.accounts.iter().find(|a| a.name == "Euros").map(|a| (a.id.clone(), a.cur.clone())).unwrap();
+        assert_eq!(eur.1, "EUR");
+        s.invoke_set_rate("EUR".into(), "43.88".into());
+        assert_eq!(slint::Model::row_data(&s.get_rate_rows(), 0).unwrap().rate.as_str(), "43.88");
+        assert!(s.get_has_foreign());
+        // Pay 10 € of groceries from the euro account (Accountant form: Dr / Cr).
+        s.invoke_set_mode(true);
+        s.invoke_open_add();
+        let ids = st.borrow().all_ids.clone();
+        let pos = |id: &str| ids.iter().position(|x| x == id).unwrap() as i32;
+        s.set_dr_index(pos("food"));
+        s.set_cr_index(pos(&eur.0));
+        s.invoke_form_edited();
+        assert_eq!(s.get_f_cur().as_str(), "EUR");
+        assert_eq!(s.get_f_rate().as_str(), "43.88");
+        s.set_f_amount("10".into());
+        s.invoke_form_edited();
+        assert!(s.get_f_mru_note().contains("438.8"), "{}", s.get_f_mru_note());
+        snap("22_entry_in_euros");
+        s.invoke_save_entry();
+        assert_eq!(s.get_f_error().as_str(), "", "saved");
+        {
+            let b = &st.borrow().book;
+            let e = b.entries.last().unwrap();
+            assert_eq!((e.lines[0].dr, e.lines[1].cr, e.lines[1].fx), (438.8, 438.8, Some(10.0)));
+        }
+        // The euro goes up to 44 MRU. The account is at −10 € (it paid without
+        // holding any), so it now owes 440 MRU instead of 438.80: a loss of 1.20.
+        s.invoke_set_rate("EUR".into(), "44".into());
+        s.set_tab(4);
+        snap("23_accounts_with_currency");
+        s.invoke_open_revalue();
+        assert_eq!(slint::Model::row_count(&s.get_rv_rows()), 1);
+        let row = slint::Model::row_data(&s.get_rv_rows(), 0).unwrap();
+        assert!(!row.gain && row.diff.as_str() == "1.2", "{row:?}");
+        snap("24_revalue");
+        s.invoke_record_revalue();
+        assert_eq!(st.borrow().book.raw_bal(&eur.0, "9999-12-31"), -440.0);
+        s.invoke_set_mode(false);
+        let _ = std::fs::remove_file(rates_path(&data));
+
         let _ = std::fs::remove_file(sync_conf_path(&data));
         let _ = std::fs::remove_file(&data);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    /// Needs the Internet: `cargo test -p ledger-desktop -- --ignored`.
+    #[test]
+    #[ignore]
+    fn downloads_todays_rates() {
+        let now = ledger_core::today();
+        let r = super::download_rates(&now, &now).expect("a source answers");
+        for c in ledger_core::CURRENCIES {
+            assert!(r[c] > 0.0, "{c}");
+        }
+        assert!((30.0..60.0).contains(&r["EUR"]), "{r:?}");
+        let old = super::download_rates("2026-12-01", &now).expect("dated rates");
+        assert!((30.0..60.0).contains(&old["USD"]), "{old:?}");
+        eprintln!("{r:?} / {old:?}");
     }
 }

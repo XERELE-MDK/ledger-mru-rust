@@ -207,7 +207,7 @@ mod tests {
     }
 
     fn add(b: &mut Book, memo: &str, amount: &str) -> String {
-        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount, date: "2026-11-20", memo };
+        let f = NewEntry { kind: Kind::Expense, cat: "food", via: "cash", dr: "", cr: "", amount, date: "2026-11-20", memo, rate: "", other: "" };
         b.add_entry(&f, new_entry_id()).unwrap()
     }
 

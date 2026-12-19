@@ -58,7 +58,11 @@ export struct BudgetRow {
     status: string,
     level: int, // 0 fine · 1 close to limit · 2 over
 }
-export struct AcctRow { id: string, name: string, code: string, tone: int, meta: string, bal: string }
+export struct AcctRow { id: string, name: string, code: string, tone: int, meta: string, bal: string, fx: string }
+/// A currency account against today's rate (Revalue panel).
+export struct RvRow { name: string, rate: string, book: string, at: string, diff: string, gain: bool }
+/// One currency of the rates card.
+export struct RateRow { cur: string, rate: string, note: string }
 export struct AcctGroup { label: string, hint: string, items: [AcctRow] }
 
 export struct OpenRow { name: string, debt: bool, amount: string }
@@ -164,6 +168,25 @@ export global Store {
     in property <string> p-cr;
     in property <string> p-amt;
     in property <string> f-error;
+    // currencies (the amount is typed in f-cur when an account holds one)
+    in property <string> f-cur;
+    in property <string> f-cur2;
+    in-out property <string> f-rate;
+    in-out property <string> f-other;
+    in property <string> f-rate-note;
+    in property <string> f-mru-note;
+    in property <bool> rates-fetching;
+    callback rate-edited();
+    callback other-edited();
+    callback fetch-rate();
+    // rates card and revaluation
+    in property <bool> has-foreign;
+    in property <[RateRow]> rate-rows;
+    in property <[RvRow]> rv-rows;
+    callback update-rates();
+    callback set-rate(string, string);
+    callback open-revalue();
+    callback record-revalue();
 
     // entry detail
     in property <EntryRow> cur;
@@ -175,6 +198,8 @@ export global Store {
     in-out property <string> af-budget;
     in-out property <string> af-code;
     in property <string> af-code-hint;
+    in-out property <int> af-cur; // 0 MRU · 1 EUR · 2 USD · 3 JPY
+    in property <bool> af-cur-locked;
     callback af-type-changed();
     in property <string> af-error;
 
@@ -1719,6 +1744,55 @@ component AccountsView inherits HorizontalLayout {
         Card {
             VerticalLayout {
                 padding: 22px;
+                spacing: 8px;
+                Heading {
+                    text: "Exchange rates";
+                    font-size: 19px;
+                }
+                Muted {
+                    text: "MRU for one unit. Type a rate and press Enter to set it by hand.";
+                    wrap: word-wrap;
+                }
+                for r in Store.rate-rows: HorizontalLayout {
+                    spacing: 10px;
+                    T {
+                        text: r.cur;
+                        font-weight: 700;
+                        width: 44px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        width: 120px;
+                        text: r.rate;
+                        placeholder-text: "—";
+                        accepted(v) => { Store.set-rate(r.cur, v); }
+                    }
+                    Muted {
+                        text: r.note;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    padding-top: 4px;
+                    PillButton {
+                        text: Store.rates-fetching ? "Updating…" : "Update rates";
+                        font-size: 14px;
+                        clicked => { if !Store.rates-fetching { Store.update-rates(); } }
+                    }
+                }
+                Muted {
+                    text: "Only the rates are downloaded (open.er-api.com, currency-api). Nothing about your accounts leaves this computer.";
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Card {
+            VerticalLayout {
+                padding: 22px;
                 spacing: 6px;
                 Heading {
                     text: "About";
@@ -1795,10 +1869,19 @@ component AccountsView inherits HorizontalLayout {
                                     font-size: 11.5px;
                                 }
                             }
-                            T {
-                                text: a.bal;
-                                font-size: 13px;
-                                font-weight: 700;
+                            VerticalLayout {
+                                alignment: center;
+                                T {
+                                    text: a.bal;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                                if a.fx != "": Muted {
+                                    text: a.fx;
+                                    font-size: 11.5px;
+                                    horizontal-alignment: right;
+                                }
                             }
                         }
                     }
@@ -1816,6 +1899,10 @@ component AccountsView inherits HorizontalLayout {
         PillButton {
             text: "Opening balances";
             clicked => { Store.open-opening(); }
+        }
+        if Store.has-foreign: PillButton {
+            text: "Revalue currency accounts";
+            clicked => { Store.open-revalue(); }
         }
     }
 }
@@ -1895,13 +1982,53 @@ component AddForm inherits VerticalLayout {
             }
         }
     }
-    FieldLabel { text: "Amount (MRU)"; }
+    FieldLabel { text: "Amount (" + (Store.f-cur == "" ? "MRU" : Store.f-cur) + ")"; }
     LineEdit {
         text <=> Store.f-amount;
         placeholder-text: "0";
         font-size: 22px;
         edited => { Store.form-edited(); }
         accepted => { Store.save-entry(); }
+    }
+    if Store.f-cur != "": HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            width: 150px;
+            spacing: 5px;
+            FieldLabel { text: "Rate (MRU per 1 " + Store.f-cur + ")"; }
+            LineEdit {
+                text <=> Store.f-rate;
+                placeholder-text: "0";
+                edited => { Store.rate-edited(); }
+                accepted => { Store.save-entry(); }
+            }
+        }
+        VerticalLayout {
+            spacing: 5px;
+            alignment: end;
+            HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    text: Store.rates-fetching ? "Getting the rate…" : "Get the rate";
+                    font-size: 14px;
+                    clicked => { if !Store.rates-fetching { Store.fetch-rate(); } }
+                }
+            }
+        }
+    }
+    if Store.f-cur != "" && (Store.f-rate-note != "" || Store.f-mru-note != ""): Muted {
+        text: Store.f-mru-note + (Store.f-rate-note != "" && Store.f-mru-note != "" ? " · " : "") + Store.f-rate-note;
+        font-size: 12px;
+    }
+    if Store.f-cur2 != "": VerticalLayout {
+        spacing: 5px;
+        FieldLabel { text: "Received (" + Store.f-cur2 + ")"; }
+        LineEdit {
+            text <=> Store.f-other;
+            placeholder-text: "0";
+            edited => { Store.other-edited(); }
+            accepted => { Store.save-entry(); }
+        }
     }
     HorizontalLayout {
         spacing: 10px;
@@ -2112,6 +2239,77 @@ component OpeningForm inherits VerticalLayout {
     }
 }
 
+component RevalueForm inherits VerticalLayout {
+    padding: 30px;
+    spacing: 12px;
+    Heading {
+        text: "Revalue";
+        font-size: 26px;
+    }
+    Muted {
+        text: "Brings the currency accounts to today's rate. The difference goes to Exchange gains (766) or Exchange losses (666).";
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        PillButton {
+            text: Store.rates-fetching ? "Getting the rates…" : "Get today's rates";
+            font-size: 14px;
+            clicked => { if !Store.rates-fetching { Store.update-rates(); } }
+        }
+    }
+    if Store.rv-rows.length == 0: Muted {
+        text: "Nothing to revalue: the accounts are at today's rate, or no rate is known yet.";
+        wrap: word-wrap;
+    }
+    for r in Store.rv-rows: Card {
+        border-radius: 20px;
+        VerticalLayout {
+            padding: 14px;
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 4px;
+            T {
+                text: r.name;
+                font-weight: 700;
+            }
+            Muted {
+                text: r.rate;
+                font-size: 12px;
+            }
+            HorizontalLayout {
+                T { text: "In the book"; font-size: 13px; horizontal-stretch: 1; }
+                T { text: r.book; font-size: 13px; }
+            }
+            HorizontalLayout {
+                T { text: "At today's rate"; font-size: 13px; horizontal-stretch: 1; }
+                T { text: r.at; font-size: 13px; }
+            }
+            HorizontalLayout {
+                T {
+                    text: r.gain ? "Gain" : "Loss";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: r.gain ? P.g700 : P.a700;
+                    horizontal-stretch: 1;
+                }
+                T {
+                    text: r.diff;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: r.gain ? P.g700 : P.a700;
+                }
+            }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+    PillButton {
+        text: "Record";
+        primary: true;
+        clicked => { if Store.rv-rows.length > 0 { Store.record-revalue(); } }
+    }
+}
+
 component AccountForm inherits VerticalLayout {
     padding: 30px;
     spacing: 12px;
@@ -2141,6 +2339,22 @@ component AccountForm inherits VerticalLayout {
     Muted {
         text: "e.g. " + Store.af-code-hint + ". The first digit is the class: 1 capital · 2 fixed assets · 4 third parties · 5 cash and bank · 6 expenses · 7 income.";
         wrap: word-wrap;
+    }
+    if Store.af-type <= 1 || Store.af-cur-locked: VerticalLayout {
+        spacing: 5px;
+        FieldLabel { text: "Currency"; }
+        if !Store.af-cur-locked: ComboBox {
+            model: ["MRU (the book's)", "EUR — euro", "USD — dollar", "JPY — yen"];
+            current-index <=> Store.af-cur;
+        }
+        if Store.af-cur-locked: T {
+            text: ["MRU (the book's)", "EUR — euro", "USD — dollar", "JPY — yen"][Store.af-cur];
+            font-weight: 600;
+        }
+        Muted {
+            text: Store.af-cur-locked ? "This account has entries: its currency can no longer change." : "For cash or a bank account in euros, dollars or yen. Amounts are kept in MRU at the rate of each entry.";
+            wrap: word-wrap;
+        }
     }
     if Store.af-type == 4: VerticalLayout {
         spacing: 5px;
@@ -2394,6 +2608,9 @@ export component AppWindow inherits Window {
     }
     if Store.overlay == 4: Drawer {
         OpeningForm { }
+    }
+    if Store.overlay == 5: Drawer {
+        RevalueForm { }
     }
 
     if Store.toast != "": Rectangle {

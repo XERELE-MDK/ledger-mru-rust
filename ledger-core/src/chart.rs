@@ -242,13 +242,17 @@ impl Book {
             if v.contains([',', '"', '\n', '\r']) || v != v.trim() { format!("\"{}\"", v.replace('"', "\"\"")) } else { v }
         }
         let num = |v: f64| if v == 0.0 { String::new() } else { format!("{v:.2}") };
-        let mut out = String::from("\u{feff}Date,Entry,Account number,Account,Type,Debit,Credit,Description\r\n");
+        // Books with currency accounts get the amount in the account's
+        // currency and that currency as two more columns.
+        let fx = self.has_foreign();
+        let mut out = String::from("\u{feff}Date,Entry,Account number,Account,Type,Debit,Credit,Description");
+        out.push_str(if fx { ",Amount in currency,Currency\r\n" } else { "\r\n" });
         for (i, e) in self.sorted_entries().into_iter().enumerate() {
             let mut lines: Vec<_> = e.lines.iter().collect();
             lines.sort_by(|a, b| b.dr.total_cmp(&a.dr)); // debits first
             for l in lines {
                 let a = self.account(&l.a);
-                let row = [
+                let mut row = vec![
                     e.date.clone(),
                     (i + 1).to_string(),
                     cell(a.map_or("", |a| a.code.as_str())),
@@ -258,6 +262,16 @@ impl Book {
                     num(l.cr),
                     cell(&e.memo),
                 ];
+                if fx {
+                    let cur = a.map_or("", |a| a.cur.as_str());
+                    match l.fx {
+                        Some(v) if !cur.is_empty() => {
+                            row.push(format!("{v:.*}", crate::decimals_of(cur) as usize));
+                            row.push(cur.to_string());
+                        }
+                        _ => row.extend([String::new(), String::new()]),
+                    }
+                }
                 out.push_str(&row.join(","));
                 out.push_str("\r\n");
             }
@@ -297,7 +311,7 @@ mod tests {
 
     #[test]
     fn class_comes_from_the_number_or_the_type() {
-        let a = |kind, code: &str| Account { id: "x".into(), name: "x".into(), kind, budget: 0.0, updated_at: 0, code: code.into() };
+        let a = |kind, code: &str| Account { id: "x".into(), name: "x".into(), kind, budget: 0.0, updated_at: 0, code: code.into(), cur: String::new() };
         assert_eq!(a(AccountType::Asset, "213").class(), 2);
         assert_eq!(a(AccountType::Asset, "").class(), 5);
         assert_eq!(a(AccountType::Liability, "").class(), 1);
@@ -401,7 +415,7 @@ mod tests {
             id: "e1".into(),
             date: "2026-11-20".into(),
             memo: "Lunch, \"chez Ali\"".into(),
-            lines: vec![Line { a: "eating".into(), dr: 1250.5, cr: 0.0 }, Line { a: "cash".into(), dr: 0.0, cr: 1250.5 }],
+            lines: vec![Line { a: "eating".into(), dr: 1250.5, cr: 0.0, fx: None }, Line { a: "cash".into(), dr: 0.0, cr: 1250.5, fx: None }],
         });
         let csv = b.journal_csv();
         assert!(csv.starts_with('\u{feff}'));

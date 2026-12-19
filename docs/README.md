@@ -12,6 +12,7 @@ One feature = one folder:
 | [Screens](screens/FUNCTIONALITY.md) | Home, journal, ledger, reports | [code](screens/CODE_WALKTHROUGH.md) |
 | [Accounts and budgets](accounts-and-budgets/FUNCTIONALITY.md) | Create, edit, delete | [code](accounts-and-budgets/CODE_WALKTHROUGH.md) |
 | [Opening balances](opening-balances/FUNCTIONALITY.md) | What you own and owe on day one | [code](opening-balances/CODE_WALKTHROUGH.md) |
+| [Currencies](currencies/FUNCTIONALITY.md) | EUR, USD, JPY accounts, rates, revaluation | [code](currencies/CODE_WALKTHROUGH.md) |
 | [Empty book and demo](empty-book-and-demo/FUNCTIONALITY.md) | Try it, then start for real | [code](empty-book-and-demo/CODE_WALKTHROUGH.md) |
 | [Appearance](appearance/FUNCTIONALITY.md) | Light, dark, or follow the system | [code](appearance/CODE_WALKTHROUGH.md) |
 | [Import and export](import-export/FUNCTIONALITY.md) | One JSON file shared by the three versions | [code](import-export/CODE_WALKTHROUGH.md) |
