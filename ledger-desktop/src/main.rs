@@ -76,7 +76,7 @@ fn ss(s: impl AsRef<str>) -> SharedString {
 }
 
 /// The company that makes the app, shown under About ("" until chosen).
-const MADE_BY: &str = "";
+const MADE_BY: &str = "Gamunitz";
 
 /// Tone of an account in tables: 1 the "have" side (assets, income), 2 the
 /// "owe / spend" side, 0 equity.

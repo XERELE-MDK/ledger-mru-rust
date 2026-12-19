@@ -12,6 +12,8 @@ The three repositories ([rust](https://github.com/XERELE-MDK/ledger-mru-rust), [
 - **Account numbers** in classes 1–7 (same rules and JSON key `code` as the Android app), accounts grouped by class in Accountant mode ([doc](docs/accounts-and-budgets/FUNCTIONALITY.md)).
 - **Export CSV** of the journal ([doc](docs/import-export/FUNCTIONALITY.md)).
 - **About** card in Accounts.
+- Company: **Gamunitz**, shown in About.
+- New **logo** (window and Linux package icon), made in ledger-mru-flutter `branding/`.
 - `tools/bench_desktop.py`: start-up time and memory of the desktop apps.
 ### Changed
 - Trial balance grouped with subtotals; shaded rows.
